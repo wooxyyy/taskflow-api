@@ -1,3 +1,5 @@
+import { handleApi } from './d1-api.js'
+
 // Навчальний REST API для TaskFlow. Дані демонстраційні (без БД).
 
 const DEMO_TASKS = [
@@ -95,12 +97,17 @@ function validateTask(payload) {
 }
 
 export default {
-  async fetch(request) {
+  async fetch(request, env) {
     const url = new URL(request.url)
     const path = url.pathname.replace(/\/+$/, '') || '/'
     const method = request.method.toUpperCase()
     const origin = request.headers.get('Origin')
     const cors = corsHeaders(origin)
+
+    // Legacy demonstration routes stay separate from the D1 CRUD contract.
+    if (path !== '/api/stats' && path !== '/api/tasks/validate') {
+      return handleApi(request, env)
+    }
 
     if (method === 'OPTIONS') {
       if (origin && !ALLOWED_ORIGINS.has(origin)) {
@@ -109,61 +116,11 @@ export default {
       return new Response(null, { status: 204, headers: cors })
     }
 
-    if (path === '/api/health') {
-      if (method !== 'GET') return methodNotAllowed(cors, 'GET, OPTIONS')
-      return jsonResponse({ status: 'ok', service: 'taskflow-api' }, 200, cors)
-    }
-
     if (path === '/api/stats') {
       if (method !== 'GET') return methodNotAllowed(cors, 'GET, OPTIONS')
       const statuses = Object.fromEntries(STATUSES.map(status =>
         [status, DEMO_TASKS.filter(task => task.status === status).length]))
       return jsonResponse({ total: DEMO_TASKS.length, statuses }, 200, cors)
-    }
-
-    if (path === '/api/tasks') {
-      if (method !== 'GET') return methodNotAllowed(cors, 'GET, OPTIONS')
-
-      const status = url.searchParams.get('status')
-      const priority = url.searchParams.get('priority')
-      const search = (url.searchParams.get('q') ?? '').trim().toLowerCase()
-
-      if (status && !STATUSES.includes(status)) {
-        return jsonResponse({ error: 'Validation Error', fields: {
-          status: 'Невідомий статус фільтра.',
-        } }, 422, cors)
-      }
-
-      const fields = {}
-      if (priority && !PRIORITIES.includes(priority)) fields.priority = 'Невідомий пріоритет фільтра.'
-      const pagination = { limit: DEMO_TASKS.length, offset: 0 }
-      for (const key of ['limit', 'offset']) {
-        if (!url.searchParams.has(key)) continue
-        const value = url.searchParams.get(key)
-        if (!/^\d+$/.test(value) || !Number.isSafeInteger(Number(value))) {
-          fields[key] = 'Очікується невід’ємне ціле число.'
-        } else pagination[key] = Number(value)
-      }
-      if (Object.keys(fields).length) return jsonResponse({ error: 'Validation Error', fields }, 422, cors)
-
-      const items = DEMO_TASKS.filter((task) =>
-        (!status || task.status === status) &&
-        (!priority || task.priority === priority) &&
-        (!search || `${task.title} ${task.description}`.toLowerCase().includes(search)),
-      )
-
-      return jsonResponse({ data: items.slice(pagination.offset, pagination.offset + pagination.limit), total: items.length }, 200, cors)
-    }
-
-    const taskRoute = path.match(/^\/api\/tasks\/(\d+)$/)
-    if (taskRoute) {
-      if (method !== 'GET') return methodNotAllowed(cors, 'GET, OPTIONS')
-
-      const task = DEMO_TASKS.find((item) => item.id === Number(taskRoute[1]))
-      if (!task) {
-        return jsonResponse({ error: 'Not Found', message: 'Завдання не знайдено.' }, 404, cors)
-      }
-      return jsonResponse({ data: task }, 200, cors)
     }
 
     if (path === '/api/tasks/validate') {

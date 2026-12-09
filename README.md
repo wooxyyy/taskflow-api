@@ -1,72 +1,66 @@
-# TaskFlow API — практична №9
+# TaskFlow API — практична №10
 
-Окремий Cloudflare Worker із демонстраційним REST API. Дані не зберігаються; POST лише перевіряє вхідний об’єкт. D1 та авторизація не використовуються.
+Cloudflare Worker із локальною D1 для CRUD проєктів і завдань. Клієнт: https://github.com/wooxyyy/Cross-platform-development.
 
-## Запуск
+## Локальний запуск
 
-Node.js 22+ та npm:
+Node.js 22+ та npm (для тестів із `node:sqlite` потрібна версія Node з цим модулем):
 
 ```sh
 npm ci
+npx wrangler d1 migrations apply taskflow-db --local
 npm run dev
-# В окремому терміналі: npm test
+# в іншому терміналі
+npm test
 ```
 
-Локальна адреса: `http://localhost:8787`. Клієнт: https://github.com/wooxyyy/Cross-platform-development.
-API цієї практичної запускається локально; `npm run deploy` доступна для майбутньої публікації після авторизації Cloudflare та налаштування production origin.
+Binding `DB` налаштований у wrangler.jsonc. Хмарний ресурс taskflow-db створено; міграції та робочі дані використовуються лише локально. Локальний стан `.wrangler/state` не додавати до Git і не видаляти для перевірки перезапуску. Без авторизації клієнтів CRUD API не слід публікувати; `wrangler deploy` у цій роботі не виконується.
 
-## Контракт
+## Міграції та модель
 
-JSON-відповіді: `Content-Type: application/json; charset=utf-8`, `Cache-Control: no-store`.
+- `0001_initial.sql`: projects і tasks, первинні ключі TEXT UUID, зовнішній ключ tasks.projectId з ON DELETE SET NULL, індекси projectId/status, CHECK для назви/статусу/пріоритету.
+- `0002_task_due_date.sql`: nullable поле dueDate у форматі YYYY-MM-DD.
+- UTC createdAt/updatedAt записує сервер. UUID генерує `crypto.randomUUID()`.
+- Локальна D1 відокремлена від хмарного ресурсу. Секрети та локальні дані в Git не записуються.
 
-| Метод | URL | Результат |
+## REST-контракт
+
+База: `http://localhost:8787/api`. JSON: `application/json; charset=utf-8`, Cache-Control: no-store. Помилки: `{"error":"..."}`.
+
+| Метод | Шлях | Результат |
 | --- | --- | --- |
-| GET | /api/health | `{"status":"ok","service":"taskflow-api"}` |
-| GET | /api/tasks | `{"data":[...],"total":3}` |
-| GET | /api/tasks/1 | `{"data":{"id":1,"title":"Підготувати макет інтерфейсу","description":"Перевірити компоненти Framework7","status":"done","priority":"medium"}}` |
-| POST | /api/tasks/validate | `{"valid":true,"normalized":{...},"message":"..."}` без збереження |
-| GET | /api/stats | `{"total":3,"statuses":{"todo":1,"progress":1,"done":1}}` |
-| OPTIONS | /api/... | 204 для дозволених origins; 403 для забороненого |
+| GET | /health | 200, `{"status":"ok","database":"connected"}` після SELECT 1 |
+| GET | /projects, /tasks | 200, `{data:[...]}` |
+| GET | /projects/:id, /tasks/:id | 200, `{data:{...}}` |
+| POST | /projects, /tasks | 201, новий запис у data |
+| PUT | /projects/:id, /tasks/:id | 200, повністю оновлений запис у data |
+| DELETE | /projects/:id, /tasks/:id | 204, без тіла |
+| GET | /statistics | 200, `{data:{total,statuses:{todo,in_progress,done}}}` |
+| OPTIONS | /api/... | 204 із CORS для дозволеного origin |
 
-GET /api/tasks підтримує сумісні фільтри: `status` (todo/progress/done), `priority` (low/medium/high), `q` (назва й опис, без урахування регістру), `limit`, `offset`. Пагінація застосовується після фільтрації; `total` — кількість збігів до пагінації. Без параметрів повертаються всі три записи. `limit` і `offset` — невід’ємні безпечні цілі числа; `limit=0` повертає порожню сторінку. Типові значення: limit=3, offset=0.
+Проєкт: `name` — 1–100 символів після trim, `description` — до 2000. Завдання: `title` — 1–150, `description` — до 2000, `status` — todo/in_progress/done, `priority` — low/medium/high, `projectId` — UUID наявного проєкту або null, `dueDate` — реальна календарна дата YYYY-MM-DD або null. Пропущені необов’язкові поля: порожній опис, todo, medium, null. PUT замінює всі редаговані поля; для часткової зміни спочатку виконайте GET і передайте повний об’єкт.
 
-Приклад: `/api/tasks?priority=high&limit=1&offset=0` повертає запис id=2 та total=1. `/api/tasks?q=kanban` знаходить id=2.
-
-Валідація: назва після trim — 1–120 символів, опис — до 500; статуси й пріоритети відповідають перелікам. Пропущені status/priority/description отримують todo/medium/порожній рядок відповідно до базового прикладу PDF.
+GET /tasks: status із перевіркою; q — буквальна частина назви (%, _ та зворотна риска екрануються для LIKE); limit — 1–100, типово 20; offset — 0–1000000, типово 0. У відповіді також total (до пагінації), limit та offset. Усі фільтри поєднуються. Запити параметризовані через prepare/bind; назви таблиць/полів беруться лише з фіксованого переліку. /statistics використовує GROUP BY status для всіх завдань.
 
 ```sh
-curl -i http://localhost:8787/api/tasks/validate \
-  -H 'Content-Type: application/json' \
-  -d '{"title":"  Перевірити API  ","status":"todo","priority":"high"}'
+curl http://localhost:8787/api/projects -H 'Content-Type: application/json' \
+  -d '{"name":"Навчальний проєкт","description":"D1 practice"}'
+# Підставте UUID створеного проєкту:
+curl http://localhost:8787/api/tasks -H 'Content-Type: application/json' \
+  -d '{"title":"Implement CRUD","status":"todo","priority":"high","projectId":"PROJECT_UUID","dueDate":"2028-02-29"}'
+curl 'http://localhost:8787/api/tasks?status=done&q=CRUD&limit=5&offset=0'
 ```
 
-Відповідь 200:
+400 — некоректні дані/JSON/параметри; 403 — заборонений origin; 404 — відсутній запис або маршрут; 405 — непідтримуваний метод; 415 — тіло не application/json; 500 — неочікувана серверна помилка без розкриття SQL клієнту.
 
-```json
-{"valid":true,"normalized":{"title":"Перевірити API","description":"","status":"todo","priority":"high"},"message":"Дані перевірено. Збереження до D1 буде в роботі № 10."}
-```
+CORS: дозволено лише http://localhost:5173 і http://127.0.0.1:5173; методи GET/POST/PUT/DELETE/OPTIONS. CORS не замінює автентифікацію.
 
-Помилки:
+## Клієнт та перевірки
 
-- 400 — пошкоджений JSON або тіло не є об’єктом.
-- 404 — невідомий маршрут або відсутній ID.
-- 405 — метод не підтримується; заголовок `Allow` містить дозволені методи.
-- 422 — порушення валідації; `{"error":"Validation Error","fields":{"title":"..."}}`.
+У фронтенді `src/services/d1-client.js`, сторінка `/server-data/`, перехід із головної. `.env.local`: `VITE_API_URL=http://localhost:8787`; приклад — `.env.example`. Новий екран має власні дані, форму CRUD, дедлайн, статистику, пошук, фільтр і пагінацію. Він не змінює Pinia, IndexedDB або сервіс-воркер.
 
-## CORS та клієнт
+`npm test` перевіряє контракт і міграції на SQLite в пам’яті. Окремо перевірено справжню локальну D1 через Wrangler: HTTP CRUD, перезапуск Worker, SQL після видалення, Chrome UI, помилку вимкненого Worker і повторне завантаження.
 
-Дозволено лише `http://localhost:5173` і `http://127.0.0.1:5173`. Preflight повертає `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type`. Заборонений origin не отримує `Access-Control-Allow-Origin`. CORS не замінює авторизацію.
+Додаткові демонстраційні маршрути роботи №9 `/api/stats` і `/api/tasks/validate` збережені як історичні приклади, працюють зі старим демонстраційним контрактом (progress, межі 120/500) та не зберігають дані. Основні /health і /tasks замінено D1-контрактом №10. Клієнт №9 залишено окремим файлом; для D1 використовуйте новий d1-client.
 
-У Vite Console:
-
-```js
-const api = await import('/src/services/taskflowApi.js')
-await api.getHealth()
-await api.getTasks({ priority: 'high', limit: 1, offset: 0 })
-await api.getStats()
-await api.validateTask({ title: 'Перевірити API' }, { timeoutMs: 5000 })
-```
-
-Базову адресу визначає `VITE_TASKFLOW_API_URL`, типово localhost:8787. Другий аргумент клієнтських методів задає `timeoutMs` (типово 10000). Для `getHealth` і `getStats` options передається першим аргументом. Перевищення часу породжує `TimeoutError`; HTTP-помилка має `status` і `details`. Жоден метод не змінює Pinia або IndexedDB.
-
-Звіти, скріншоти та результати перевірок зберігаються поза репозиторіями: `~/Downloads/TaskFlow-reports/`.
+Звіти, скріншоти та результати перевірок: лише `~/Downloads/TaskFlow-reports/practice10/`, поза обома репозиторіями.

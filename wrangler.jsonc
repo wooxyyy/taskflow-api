@@ -5,5 +5,12 @@
   "compatibility_date": "2026-10-16",
   "dev": {
     "port": 8787
-  }
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "taskflow-db",
+      "database_id": "826968b5-fb9d-483d-a135-f962109def32"
+    }
+  ]
 }
