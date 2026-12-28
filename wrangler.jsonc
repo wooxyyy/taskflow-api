@@ -12,5 +12,8 @@
       "database_name": "taskflow-db",
       "database_id": "826968b5-fb9d-483d-a135-f962109def32"
     }
+  ],
+  "compatibility_flags": [
+    "nodejs_compat"
   ]
 }
